@@ -11,6 +11,11 @@ const transporter = nodemailer.createTransport({
 });
 
 async function sendMagicLinkEmail(toEmail, magicLink) {
+  const expireMinutes = parseInt(process.env.MAGIC_LINK_EXPIRES_MINUTES || '15', 10);
+  const expirationText = expireMinutes >= 60
+    ? `${Math.round(expireMinutes / 60)} heure(s)`
+    : `${expireMinutes} minutes`;
+
   const mailOptions = {
     from: '"MoveTogether" <no-reply@movetogether.bj>',
     to: toEmail,
@@ -26,7 +31,7 @@ async function sendMagicLinkEmail(toEmail, magicLink) {
             Me connecter à MoveTogether
           </a>
         </p>
-        <p style="color: #666; font-size: 13px;">Ce lien est à usage unique et expirera dans 15 minutes.</p>
+        <p style="color: #666; font-size: 13px;">Ce lien est à usage unique et expirera dans ${expirationText}.</p>
         <p style="color: #999; font-size: 11px;">Si vous n'avez pas demandé ce lien, vous pouvez ignorer cet e-mail.</p>
       </div>
     `,

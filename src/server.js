@@ -29,6 +29,10 @@ app.use('/trajets', trajetsRouter);
 const lieuxRouter = require('./routes/lieux');
 app.use('/lieux', lieuxRouter);
 
+const authRouter = require('./routes/auth');
+app.use('/auth', authRouter);
+app.use('/api/auth', authRouter);
+
 app.listen(PORT, () => {
   console.log(`Serveur backend démarré sur le port ${PORT}`);
 });
