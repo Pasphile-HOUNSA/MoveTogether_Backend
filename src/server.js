@@ -25,14 +25,24 @@ app.get('/', async (req, res) => {
 
 const trajetsRouter = require('./routes/trajets');
 app.use('/trajets', trajetsRouter);
+app.use('/api/trajets', trajetsRouter);
 
 const lieuxRouter = require('./routes/lieux');
 app.use('/lieux', lieuxRouter);
+app.use('/api/lieux', lieuxRouter);
 
 const authRouter = require('./routes/auth');
 app.use('/auth', authRouter);
 app.use('/api/auth', authRouter);
 
+const documentsRouter = require('./routes/documents');
+app.use('/documents', documentsRouter);
+app.use('/api/documents', documentsRouter);
+
+const ExpirationService = require('./services/expirationService');
+
 app.listen(PORT, () => {
   console.log(`Serveur backend démarré sur le port ${PORT}`);
+  // Démarrer la surveillance des expirations de permis (Module 4.5)
+  ExpirationService.startScheduler();
 });

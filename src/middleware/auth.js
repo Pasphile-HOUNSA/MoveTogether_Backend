@@ -1,7 +1,19 @@
 const jwt = require('jsonwebtoken');
+const db = require('../config/database');
 const SessionService = require('../services/sessionService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_movetogether';
+
+// Champs obligatoires de la table users
+const REQUIRED_USER_FIELDS = [
+  'firstname',
+  'lastname',
+  'sex',
+  'birthday',
+  'phonenumber',
+  'address',
+  'numpiece',
+];
 
 /**
  * Middleware d'authentification vérifiant à la fois la signature du JWT
@@ -9,7 +21,11 @@ const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_movetogether';
  */
 async function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.startsWith('Bearer ') && authHeader.split(' ')[1];
+  // Accepter le token via en-tête Authorization OU via query parameter ?token=
+  // (nécessaire pour les requêtes <img src> qui ne peuvent pas envoyer d'en-tête)
+  const token = (authHeader && authHeader.startsWith('Bearer ') && authHeader.split(' ')[1])
+    || req.query.token
+    || null;
 
   if (!token) {
     return res.status(401).json({ error: 'Accès non autorisé : jeton manquant.' });
@@ -34,4 +50,51 @@ async function authenticateToken(req, res, next) {
   }
 }
 
-module.exports = { authenticateToken };
+/**
+ * Middleware de contrôle strict sur les éléments de la table users.
+ * Bloque l'action tant que l'utilisateur n'a pas complété toutes ses informations obligatoires.
+ */
+async function requireCompleteProfile(req, res, next) {
+  const iduser = req.user?.iduser;
+
+  if (!iduser) {
+    return res.status(401).json({ error: 'Utilisateur non identifié.' });
+  }
+
+  try {
+    const result = await db.query('SELECT * FROM users WHERE iduser = $1', [iduser]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Utilisateur introuvable.' });
+    }
+
+    const user = result.rows[0];
+
+    const missingFields = REQUIRED_USER_FIELDS.filter((field) => {
+      const val = user[field];
+      return (
+        val === null ||
+        val === undefined ||
+        val.toString().trim() === '' ||
+        (field === 'birthday' && val.toString().trim().startsWith('2000-01-01'))
+      );
+    });
+
+    if (missingFields.length > 0) {
+      return res.status(403).json({
+        error: 'Votre profil utilisateur est incomplet. Veuillez renseigner toutes vos informations obligatoires pour continuer.',
+        code: 'PROFILE_INCOMPLETE',
+        missingFields,
+        redirectTo: '/onboarding',
+      });
+    }
+
+    req.currentUserProfile = user;
+    next();
+  } catch (err) {
+    console.error('Erreur vérification profil incomplet:', err);
+    return res.status(500).json({ error: 'Erreur lors de la vérification de votre profil.' });
+  }
+}
+
+module.exports = { authenticateToken, requireCompleteProfile };

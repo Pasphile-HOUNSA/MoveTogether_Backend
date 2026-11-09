@@ -58,6 +58,7 @@ class EncryptionService {
 
   /**
    * Chiffre les champs sensibles d'un objet utilisateur avant insertion/mise à jour SQL
+   * (numpiece, scanpiece, photoIdentite)
    */
   static encryptUserFields(userData) {
     if (!userData) return userData;
@@ -65,11 +66,21 @@ class EncryptionService {
     if (result.numpiece) {
       result.numpiece = this.encrypt(result.numpiece);
     }
+    if (result.scanpiece) {
+      result.scanpiece = this.encrypt(result.scanpiece);
+    }
+    if (result.photoIdentite) {
+      result.photoIdentite = this.encrypt(result.photoIdentite);
+    }
+    if (result.photoId) {
+      result.photoId = this.encrypt(result.photoId);
+    }
     return result;
   }
 
   /**
    * Déchiffre les champs sensibles d'un enregistrement utilisateur issu de la BDD
+   * (numpiece, scanpiece, photoIdentite)
    */
   static decryptUserFields(userRow) {
     if (!userRow) return userRow;
@@ -77,7 +88,84 @@ class EncryptionService {
     if (result.numpiece) {
       result.numpiece = this.decrypt(result.numpiece);
     }
+    if (result.scanpiece) {
+      result.scanpiece = this.decrypt(result.scanpiece);
+    }
+    if (result.photoIdentite) {
+      result.photoIdentite = this.decrypt(result.photoIdentite);
+    }
+    if (result.photoId) {
+      result.photoId = this.decrypt(result.photoId);
+    }
     return result;
+  }
+
+  /**
+   * Chiffre les chemins des documents conducteur avant insertion/mise à jour SQL
+   * (scanpermis, certificatapt_scan)
+   */
+  static encryptDocumentFields(docData) {
+    if (!docData) return docData;
+    const result = { ...docData };
+    if (result.scanpermis) {
+      result.scanpermis = this.encrypt(result.scanpermis);
+    }
+    if (result.scanPermis) {
+      result.scanPermis = this.encrypt(result.scanPermis);
+    }
+    if (result.certificatapt_scan) {
+      result.certificatapt_scan = this.encrypt(result.certificatapt_scan);
+    }
+    if (result.certificatApt_scan) {
+      result.certificatApt_scan = this.encrypt(result.certificatApt_scan);
+    }
+    return result;
+  }
+
+  /**
+   * Déchiffre les chemins des documents conducteur issus de la BDD
+   */
+  static decryptDocumentFields(docRow) {
+    if (!docRow) return docRow;
+    const result = { ...docRow };
+    if (result.scanpermis) {
+      result.scanpermis = this.decrypt(result.scanpermis);
+    }
+    if (result.scanPermis) {
+      result.scanPermis = this.decrypt(result.scanPermis);
+    }
+    if (result.certificatapt_scan) {
+      result.certificatapt_scan = this.decrypt(result.certificatapt_scan);
+    }
+    if (result.certificatApt_scan) {
+      result.certificatApt_scan = this.decrypt(result.certificatApt_scan);
+    }
+    return result;
+  }
+
+  /**
+   * Chiffre un buffer de fichier avec AES-256-GCM
+   * Retourne un Buffer contenant : IV (12 octets) + authTag (16 octets) + données chiffrées
+   */
+  static encryptFileBuffer(fileBuffer) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+    const encrypted = Buffer.concat([cipher.update(fileBuffer), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    // Format : [IV 12B][AuthTag 16B][Ciphertext...]
+    return Buffer.concat([iv, authTag, encrypted]);
+  }
+
+  /**
+   * Déchiffre un buffer de fichier chiffré avec encryptFileBuffer
+   */
+  static decryptFileBuffer(encryptedBuffer) {
+    const iv = encryptedBuffer.subarray(0, 12);
+    const authTag = encryptedBuffer.subarray(12, 28);
+    const ciphertext = encryptedBuffer.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', KEY, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   }
 }
 

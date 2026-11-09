@@ -14,6 +14,7 @@ class SessionService {
     const result = await db.query(
       `INSERT INTO user_sessions (iduser, refresh_token, user_agent, ip_address, is_revoked, expires_at)
        VALUES ($1, $2, $3, $4, false, $5)
+       ON CONFLICT (refresh_token) DO UPDATE SET is_revoked = false, expires_at = $5
        RETURNING *`,
       [iduser, token, userAgent, cleanIp, expiresAt]
     );

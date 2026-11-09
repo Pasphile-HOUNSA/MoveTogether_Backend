@@ -10,18 +10,38 @@ const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 const MAGIC_LINK_EXPIRES_MINUTES = parseInt(process.env.MAGIC_LINK_EXPIRES_MINUTES || '15', 10);
 
-// Champs minimaux obligatoires pour un profil considéré complet
-const REQUIRED_PROFILE_FIELDS = ['firstname', 'lastname', 'sex', 'birthday', 'phonenumber'];
+// Champs minimaux obligatoires pour un profil utilisateur considéré complet (table users)
+const REQUIRED_PROFILE_FIELDS = [
+  'firstname',
+  'lastname',
+  'sex',
+  'birthday',
+  'phonenumber',
+  'address',
+  'numpiece',
+];
+
+/**
+ * Retourne la liste des champs obligatoires manquants pour un utilisateur
+ */
+function getMissingProfileFields(user) {
+  if (!user) return REQUIRED_PROFILE_FIELDS;
+  return REQUIRED_PROFILE_FIELDS.filter((field) => {
+    const val = user[field];
+    return (
+      val === null ||
+      val === undefined ||
+      val.toString().trim() === '' ||
+      (field === 'birthday' && val.toString().trim().startsWith('2000-01-01'))
+    );
+  });
+}
 
 /**
  * Vérifie si le profil d'un utilisateur issu de la BDD est complet
  */
 function isProfileComplete(user) {
-  if (!user) return false;
-  return REQUIRED_PROFILE_FIELDS.every((field) => {
-    const val = user[field];
-    return val !== null && val !== undefined && val.toString().trim() !== '' && val.toString().trim() !== '2000-01-01';
-  });
+  return getMissingProfileFields(user).length === 0;
 }
 
 /**
@@ -73,6 +93,10 @@ function formatUser(user, roleSlug) {
     phonenumber: decrypted.phonenumber,
     address: decrypted.address,
     numpiece: decrypted.numpiece || null,
+    scanpiece: decrypted.scanpiece || null,
+    photoIdentite: decrypted.photoIdentite || decrypted.photoid || null,
+    statut_piece: decrypted.statut_piece || 'en_attente',
+    motif_refus_piece: decrypted.motif_refus_piece || null,
     isactive: decrypted.isactive,
     role: roleSlug || 'passager',
     profileComplete: isProfileComplete(decrypted),
@@ -179,7 +203,17 @@ async function verifyMagicLink(req, res) {
 
     const tokenData = tokenResult.rows[0];
 
-    if (tokenData.used) {
+    const now = Date.now();
+    // Fenêtre de tolérance de 2 minutes (120 secondes) pour éviter les blocages dus à :
+    // - Le double déclenchement de React 18 StrictMode en développement
+    // - Le double clic de l'utilisateur sur le lien
+    // - L'analyse automatique préalable des liens par les filtres antispam (Gmail, Outlook Defender)
+    const isRecentConsumption = tokenData.used && (
+      (tokenData.used_at && (now - new Date(tokenData.used_at).getTime() < 120000)) ||
+      (tokenData.created_at && (now - new Date(tokenData.created_at).getTime() < 120000))
+    );
+
+    if (tokenData.used && !isRecentConsumption) {
       return res.status(400).json({ error: 'Ce lien de connexion a déjà été utilisé (usage unique).' });
     }
 
@@ -193,8 +227,10 @@ async function verifyMagicLink(req, res) {
 
     const { email } = tokenData;
 
-    // Marquer le token comme consommé
-    await db.query('UPDATE magic_tokens SET used = true WHERE token = $1', [token]);
+    // Marquer le token comme consommé avec horodatage
+    if (!tokenData.used) {
+      await db.query('UPDATE magic_tokens SET used = true, used_at = now() WHERE token = $1', [token]);
+    }
 
     // Récupérer ou créer l'utilisateur
     const userResult = await db.query('SELECT * FROM users WHERE email = $1', [email]);
@@ -275,35 +311,51 @@ async function getCurrentUser(req, res) {
     const user = userResult.rows[0];
     const roleSlug = await getUserRole(user.iduser);
 
-    // Vérification des documents conducteur si rôle conducteur
-    let driverReady = null;
-    if (roleSlug === 'conducteur') {
-      const docResult = await db.query(
-        'SELECT * FROM document WHERE iduser = $1 AND deleted_at IS NULL LIMIT 1',
-        [user.iduser]
-      );
-      const carResult = await db.query(
-        'SELECT * FROM car WHERE iduser = $1 AND deleted_at IS NULL LIMIT 1',
-        [user.iduser]
-      );
-      const doc = docResult.rows[0];
-      const car = carResult.rows[0];
+    // Vérification de l'état de préparation pour être conducteur
+    const docResult = await db.query(
+      'SELECT * FROM document WHERE iduser = $1 AND deleted_at IS NULL LIMIT 1',
+      [user.iduser]
+    );
+    const carResult = await db.query(
+      'SELECT * FROM car WHERE iduser = $1 AND deleted_at IS NULL LIMIT 1',
+      [user.iduser]
+    );
+    const doc = docResult.rows[0];
+    const car = carResult.rows[0];
 
-      driverReady = {
-        documentComplete: Boolean(doc?.numpermis && doc?.scanpermis),
-        carComplete: Boolean(car?.mark && car?.model && car?.registrationnumber),
-      };
-    }
+    const isDocExpired = Boolean(
+      doc?.permis_expiration && new Date(doc.permis_expiration) <= new Date()
+    );
+
+    const missingDocFields = [];
+    if (!doc?.numpermis) missingDocFields.push('numpermis');
+    if (!doc?.scanpermis) missingDocFields.push('scanpermis');
+    if (!doc?.permis_expiration) missingDocFields.push('permis_expiration');
+    if (!doc?.certificatapt) missingDocFields.push('certificatapt');
+    if (!doc?.certificatapt_scan) missingDocFields.push('certificatapt_scan');
+
+    const missingCarFields = [];
+    if (!car?.mark) missingCarFields.push('mark');
+    if (!car?.model) missingCarFields.push('model');
+    if (!car?.registrationnumber) missingCarFields.push('registrationnumber');
+    if (!car?.nbrplaces) missingCarFields.push('nbrplaces');
+
+    const driverReady = {
+      documentComplete: Boolean(doc?.numpermis && doc?.scanpermis && !isDocExpired && doc?.statut !== 'refuse'),
+      carComplete: Boolean(car?.mark && car?.model && car?.registrationnumber && car?.nbrplaces),
+      documentStatus: doc?.statut || 'aucun',
+      documentRejectionReason: doc?.motif_refus || null,
+      isExpired: isDocExpired,
+      missingDocFields,
+      missingCarFields,
+    };
 
     const formattedUser = formatUser(user, roleSlug);
 
     res.json({
       user: formattedUser,
       profileComplete: formattedUser.profileComplete,
-      missingFields: REQUIRED_PROFILE_FIELDS.filter((f) => {
-        const val = user[f];
-        return !val || val.toString().trim() === '' || val.toString().trim() === '2000-01-01';
-      }),
+      missingFields: getMissingProfileFields(user),
       driverReady,
     });
   } catch (err) {
@@ -318,11 +370,14 @@ async function getCurrentUser(req, res) {
 // ===========================================================================
 async function updateProfile(req, res) {
   const userId = req.user?.iduser || req.body.iduser;
-  const { firstname, lastname, sex, birthday, phonenumber, address, numpiece, email } = req.body;
+  const { firstname, lastname, sex, birthday, phonenumber, address, numpiece, scanpiece, photoIdentite, photoId, email } = req.body;
+  const avatarUrl = photoIdentite || photoId || null;
 
   try {
-    // Chiffrer les données sensibles avant persistance
+    // Chiffrer les données sensibles (numpiece) et les chemins des documents/photos avant persistance en BDD
     const encryptedNumpiece = numpiece ? EncryptionService.encrypt(numpiece) : undefined;
+    const encryptedScanpiece = scanpiece ? EncryptionService.encrypt(scanpiece) : undefined;
+    const encryptedAvatar = avatarUrl ? EncryptionService.encrypt(avatarUrl) : undefined;
 
     let result;
     const params = [
@@ -333,21 +388,25 @@ async function updateProfile(req, res) {
       phonenumber || null,
       address || null,
       encryptedNumpiece || null,
+      encryptedScanpiece || null,
+      encryptedAvatar || null,
     ];
 
     if (userId) {
       params.push(userId);
       result = await db.query(
         `UPDATE users
-         SET firstname   = COALESCE($1, firstname),
-             lastname    = COALESCE($2, lastname),
-             sex         = COALESCE($3, sex),
-             birthday    = COALESCE($4, birthday),
-             phonenumber = COALESCE($5, phonenumber),
-             address     = COALESCE($6, address),
-             numpiece    = COALESCE($7, numpiece),
-             updated_at  = now()
-         WHERE iduser = $8
+         SET firstname     = COALESCE($1, firstname),
+             lastname      = COALESCE($2, lastname),
+             sex           = COALESCE($3, sex),
+             birthday      = COALESCE($4, birthday),
+             phonenumber   = COALESCE($5, phonenumber),
+             address       = COALESCE($6, address),
+             numpiece      = COALESCE($7, numpiece),
+             scanpiece     = COALESCE($8, scanpiece),
+             "photoIdentite" = COALESCE($9, "photoIdentite"),
+             updated_at    = now()
+         WHERE iduser = $10
          RETURNING *`,
         params
       );
@@ -355,15 +414,17 @@ async function updateProfile(req, res) {
       params.push(email.toLowerCase());
       result = await db.query(
         `UPDATE users
-         SET firstname   = COALESCE($1, firstname),
-             lastname    = COALESCE($2, lastname),
-             sex         = COALESCE($3, sex),
-             birthday    = COALESCE($4, birthday),
-             phonenumber = COALESCE($5, phonenumber),
-             address     = COALESCE($6, address),
-             numpiece    = COALESCE($7, numpiece),
-             updated_at  = now()
-         WHERE email = $8
+         SET firstname     = COALESCE($1, firstname),
+             lastname      = COALESCE($2, lastname),
+             sex           = COALESCE($3, sex),
+             birthday      = COALESCE($4, birthday),
+             phonenumber   = COALESCE($5, phonenumber),
+             address       = COALESCE($6, address),
+             numpiece      = COALESCE($7, numpiece),
+             scanpiece     = COALESCE($8, scanpiece),
+             "photoIdentite" = COALESCE($9, "photoIdentite"),
+             updated_at    = now()
+         WHERE email = $10
          RETURNING *`,
         params
       );
@@ -398,16 +459,38 @@ async function becomeDriver(req, res) {
   const iduser = req.user.iduser;
 
   try {
-    // A. Vérifier que les documents conducteur sont présents
+    // A. Vérifier que les documents conducteur sont présents, non expirés et non refusés
     const docResult = await db.query(
       'SELECT * FROM document WHERE iduser = $1 AND deleted_at IS NULL LIMIT 1',
       [iduser]
     );
     const doc = docResult.rows[0];
 
-    const documentComplete = Boolean(
-      doc && doc.numpermis && doc.scanpermis
+    // Vérifier si le permis est expiré
+    const isDocExpired = Boolean(
+      doc?.permis_expiration && new Date(doc.permis_expiration) <= new Date()
     );
+
+    const isDocRejected = doc?.statut === 'refuse';
+
+    const documentComplete = Boolean(
+      doc && doc.numpermis && doc.scanpermis && !isDocExpired && !isDocRejected
+    );
+
+    if (isDocExpired) {
+      return res.status(422).json({
+        error: 'Votre permis de conduire est expiré. Veuillez mettre à jour votre document avant de devenir conducteur.',
+        isExpired: true,
+      });
+    }
+
+    if (isDocRejected) {
+      return res.status(422).json({
+        error: `Vos documents conducteur ont été refusés. Motif : ${doc.motif_refus || 'Non conforme'}. Veuillez les mettre à jour.`,
+        isRejected: true,
+        rejectionReason: doc.motif_refus,
+      });
+    }
 
     // B. Vérifier qu'au moins un véhicule valide est enregistré
     const carResult = await db.query(
