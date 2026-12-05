@@ -4,45 +4,13 @@ const db = require('../config/database');
 const { sendMagicLinkEmail } = require('../services/mailer');
 const SessionService = require('../services/sessionService');
 const EncryptionService = require('../services/encryptionService');
+const SmsService = require('../services/smsService');
+const { getMissingProfileFields, isProfileComplete } = require('../middleware/auth');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_movetogether';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 const MAGIC_LINK_EXPIRES_MINUTES = parseInt(process.env.MAGIC_LINK_EXPIRES_MINUTES || '15', 10);
-
-// Champs minimaux obligatoires pour un profil utilisateur considéré complet (table users)
-const REQUIRED_PROFILE_FIELDS = [
-  'firstname',
-  'lastname',
-  'sex',
-  'birthday',
-  'phonenumber',
-  'address',
-  'numpiece',
-];
-
-/**
- * Retourne la liste des champs obligatoires manquants pour un utilisateur
- */
-function getMissingProfileFields(user) {
-  if (!user) return REQUIRED_PROFILE_FIELDS;
-  return REQUIRED_PROFILE_FIELDS.filter((field) => {
-    const val = user[field];
-    return (
-      val === null ||
-      val === undefined ||
-      val.toString().trim() === '' ||
-      (field === 'birthday' && val.toString().trim().startsWith('2000-01-01'))
-    );
-  });
-}
-
-/**
- * Vérifie si le profil d'un utilisateur issu de la BDD est complet
- */
-function isProfileComplete(user) {
-  return getMissingProfileFields(user).length === 0;
-}
 
 /**
  * Récupère le slug du rôle principal de l'utilisateur dans user_role
@@ -83,6 +51,7 @@ async function assignPassengerRole(iduser) {
  */
 function formatUser(user, roleSlug) {
   const decrypted = EncryptionService.decryptUserFields(user);
+  const missingFields = getMissingProfileFields(decrypted);
   return {
     iduser: decrypted.iduser,
     email: decrypted.email,
@@ -91,6 +60,8 @@ function formatUser(user, roleSlug) {
     sex: decrypted.sex ? decrypted.sex.trim() : null,
     birthday: decrypted.birthday,
     phonenumber: decrypted.phonenumber,
+    phone_confirmed_at: decrypted.phone_confirmed_at || null,
+    phoneConfirmed: Boolean(decrypted.phone_confirmed_at),
     address: decrypted.address,
     numpiece: decrypted.numpiece || null,
     scanpiece: decrypted.scanpiece || null,
@@ -99,7 +70,8 @@ function formatUser(user, roleSlug) {
     motif_refus_piece: decrypted.motif_refus_piece || null,
     isactive: decrypted.isactive,
     role: roleSlug || 'passager',
-    profileComplete: isProfileComplete(decrypted),
+    profileComplete: missingFields.length === 0,
+    missingFields,
   };
 }
 
@@ -355,7 +327,7 @@ async function getCurrentUser(req, res) {
     res.json({
       user: formattedUser,
       profileComplete: formattedUser.profileComplete,
-      missingFields: getMissingProfileFields(user),
+      missingFields: formattedUser.missingFields,
       driverReady,
     });
   } catch (err) {
@@ -444,6 +416,7 @@ async function updateProfile(req, res) {
       message: 'Profil mis à jour avec succès',
       user: formattedUser,
       profileComplete: formattedUser.profileComplete,
+      missingFields: formattedUser.missingFields,
     });
   } catch (err) {
     console.error('Erreur mise à jour profil:', err);
@@ -548,12 +521,26 @@ async function becomeDriver(req, res) {
 }
 
 // ===========================================================================
-// 6. Déconnexion (POST /api/auth/logout)
+// 6. Déconnexion côté serveur (POST /api/auth/logout)
+//    Invalidation du jeton dans la table user_sessions
 // ===========================================================================
 async function logout(req, res) {
   try {
-    await SessionService.revokeSession(req.token);
-    res.json({ message: 'Session révoquée avec succès. Vous êtes déconnecté.' });
+    const token =
+      req.token ||
+      (req.headers['authorization']?.startsWith('Bearer ') &&
+        req.headers['authorization'].split(' ')[1]) ||
+      req.body?.token;
+
+    if (token) {
+      await SessionService.revokeSession(token);
+      console.log('Session révoquée avec succès dans user_sessions');
+    }
+
+    res.json({
+      success: true,
+      message: 'Session révoquée avec succès dans user_sessions. Vous êtes déconnecté.',
+    });
   } catch (err) {
     console.error('Erreur logout:', err);
     res.status(500).json({ error: 'Erreur lors de la déconnexion' });
@@ -586,6 +573,135 @@ async function logoutAll(req, res) {
   }
 }
 
+// ===========================================================================
+// 9. Envoi du code SMS OTP (POST /api/auth/send-phone-otp)
+// ===========================================================================
+async function sendPhoneOtp(req, res) {
+  const { phonenumber } = req.body;
+  const iduser = req.user?.iduser || null;
+
+  try {
+    const result = await SmsService.sendOtp({ phonenumber, iduser });
+    res.json(result);
+  } catch (err) {
+    console.error('Erreur sendPhoneOtp:', err.message);
+    res.status(400).json({ error: err.message || "Erreur lors de l'envoi du code SMS" });
+  }
+}
+
+// ===========================================================================
+// 10. Vérification du code SMS OTP (POST /api/auth/verify-phone-otp)
+// ===========================================================================
+async function verifyPhoneOtp(req, res) {
+  const { phonenumber, code } = req.body;
+  const iduser = req.user?.iduser || null;
+
+  try {
+    const result = await SmsService.verifyOtp({ phonenumber, code, iduser });
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    res.json(result);
+  } catch (err) {
+    console.error('Erreur verifyPhoneOtp:', err);
+    res.status(500).json({ error: 'Erreur lors de la vérification du code SMS' });
+  }
+}
+
+// ===========================================================================
+// 11. Désactivation temporaire du compte (POST /api/auth/deactivate-account)
+// ===========================================================================
+async function deactivateAccount(req, res) {
+  const iduser = req.user?.iduser;
+  if (!iduser) {
+    return res.status(401).json({ error: 'Non authentifié' });
+  }
+
+  try {
+    // Désactiver le compte
+    await db.query(
+      'UPDATE users SET isactive = false, updated_at = now() WHERE iduser = $1',
+      [iduser]
+    );
+
+    // Révoquer toutes les sessions de l'utilisateur dans user_sessions
+    await db.query(
+      'UPDATE user_sessions SET is_revoked = true WHERE iduser = $1',
+      [iduser]
+    );
+
+    res.json({
+      success: true,
+      message: 'Votre compte a été désactivé temporairement. Vos sessions actives ont été révoquées.',
+    });
+  } catch (err) {
+    console.error('Erreur deactivateAccount:', err);
+    res.status(500).json({ error: 'Erreur lors de la désactivation du compte' });
+  }
+}
+
+// ===========================================================================
+// 12. Suppression définitive conforme APDP / RGPD (POST /api/auth/delete-account)
+// ===========================================================================
+async function deleteAccount(req, res) {
+  const iduser = req.user?.iduser;
+  const { confirmation } = req.body;
+
+  if (!iduser) {
+    return res.status(401).json({ error: 'Non authentifié' });
+  }
+
+  if (confirmation !== 'SUPPRIMER') {
+    return res.status(400).json({
+      error: 'Veuillez confirmer la suppression en saisissant le mot SUPPRIMER.',
+    });
+  }
+
+  try {
+    // 1. Soft-delete et anonymisation irréversible des données personnelles (APDP / Code du numérique béninois & RGPD)
+    await db.query(
+      `UPDATE users
+       SET firstname = 'Utilisateur',
+           lastname = 'Supprimé',
+           email = 'deleted_' || iduser || '@anonymized.local',
+           phonenumber = NULL,
+           phone_confirmed_at = NULL,
+           numpiece = NULL,
+           scanpiece = NULL,
+           "photoIdentite" = NULL,
+           address = NULL,
+           birthday = NULL,
+           sex = NULL,
+           isactive = false,
+           deleted_at = now(),
+           updated_at = now()
+       WHERE iduser = $1`,
+      [iduser]
+    );
+
+    // 2. Révoquer immédiatement toutes les sessions actives dans user_sessions
+    await db.query(
+      'UPDATE user_sessions SET is_revoked = true WHERE iduser = $1',
+      [iduser]
+    );
+
+    // 3. Marquer comme supprimés les documents et véhicules associés
+    await db.query('UPDATE document SET deleted_at = now() WHERE iduser = $1', [iduser]);
+    await db.query('UPDATE car SET deleted_at = now() WHERE iduser = $1', [iduser]);
+
+    console.log(`Compte utilisateur ${iduser} supprimé et anonymisé conformément APDP/RGPD.`);
+
+    res.json({
+      success: true,
+      message:
+        'Votre compte et toutes vos données personnelles ont été supprimés et anonymisés conformément aux dispositions de l’APDP et du RGPD.',
+    });
+  } catch (err) {
+    console.error('Erreur deleteAccount:', err);
+    res.status(500).json({ error: 'Erreur lors de la suppression du compte' });
+  }
+}
+
 module.exports = {
   requestMagicLink,
   verifyMagicLink,
@@ -595,4 +711,8 @@ module.exports = {
   logout,
   getSessions,
   logoutAll,
+  sendPhoneOtp,
+  verifyPhoneOtp,
+  deactivateAccount,
+  deleteAccount,
 };

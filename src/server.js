@@ -39,6 +39,10 @@ const documentsRouter = require('./routes/documents');
 app.use('/documents', documentsRouter);
 app.use('/api/documents', documentsRouter);
 
+const reservationsRouter = require('./routes/reservations');
+app.use('/reservations', reservationsRouter);
+app.use('/api/reservations', reservationsRouter);
+
 const ExpirationService = require('./services/expirationService');
 
 app.listen(PORT, () => {

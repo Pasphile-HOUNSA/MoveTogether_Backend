@@ -16,6 +16,29 @@ const REQUIRED_USER_FIELDS = [
 ];
 
 /**
+ * Retourne la liste des champs obligatoires manquants pour un utilisateur
+ */
+function getMissingProfileFields(user) {
+  if (!user) return REQUIRED_USER_FIELDS;
+  return REQUIRED_USER_FIELDS.filter((field) => {
+    const val = user[field];
+    return (
+      val === null ||
+      val === undefined ||
+      val.toString().trim() === '' ||
+      (field === 'birthday' && val.toString().trim().startsWith('2000-01-01'))
+    );
+  });
+}
+
+/**
+ * Vérifie si le profil utilisateur contient tous les champs obligatoires
+ */
+function isProfileComplete(user) {
+  return getMissingProfileFields(user).length === 0;
+}
+
+/**
  * Middleware d'authentification vérifiant à la fois la signature du JWT
  * et l'état actif de la session dans la table 'user_sessions'.
  */
@@ -46,7 +69,7 @@ async function authenticateToken(req, res, next) {
     req.token = token;
     next();
   } catch (err) {
-    return res.status(403).json({ error: 'Jeton invalide ou expiré.' });
+    return res.status(401).json({ error: 'Jeton invalide ou expiré.' });
   }
 }
 
@@ -70,15 +93,7 @@ async function requireCompleteProfile(req, res, next) {
 
     const user = result.rows[0];
 
-    const missingFields = REQUIRED_USER_FIELDS.filter((field) => {
-      const val = user[field];
-      return (
-        val === null ||
-        val === undefined ||
-        val.toString().trim() === '' ||
-        (field === 'birthday' && val.toString().trim().startsWith('2000-01-01'))
-      );
-    });
+    const missingFields = getMissingProfileFields(user);
 
     if (missingFields.length > 0) {
       return res.status(403).json({
@@ -97,4 +112,32 @@ async function requireCompleteProfile(req, res, next) {
   }
 }
 
-module.exports = { authenticateToken, requireCompleteProfile };
+/**
+ * Middleware d'authentification optionnelle (extrait le token s'il est présent sans bloquer)
+ */
+async function optionalAuth(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  const token =
+    (authHeader && authHeader.startsWith('Bearer ') && authHeader.split(' ')[1]) ||
+    req.query.token ||
+    req.body?.token ||
+    null;
+
+  if (token) {
+    req.token = token;
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET);
+      req.user = decoded;
+    } catch {}
+  }
+  next();
+}
+
+module.exports = {
+  authenticateToken,
+  requireCompleteProfile,
+  optionalAuth,
+  REQUIRED_USER_FIELDS,
+  getMissingProfileFields,
+  isProfileComplete,
+};

@@ -14,6 +14,11 @@ pool.on('connect', () => {
   console.log('Connecté à la base de données PostgreSQL (Supabase) avec succès !');
 });
 
+pool.on('error', (err) => {
+  console.error('Erreur pool PostgreSQL (connexion idle réinitialisée):', err.message);
+});
+
 module.exports = {
   query: (text, params) => pool.query(text, params),
+  getClient: () => pool.connect(),
 };
