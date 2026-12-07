@@ -43,10 +43,17 @@ const reservationsRouter = require('./routes/reservations');
 app.use('/reservations', reservationsRouter);
 app.use('/api/reservations', reservationsRouter);
 
+const communicationRouter = require('./routes/communication');
+app.use('/communication', communicationRouter);
+app.use('/api/communication', communicationRouter);
+
 const ExpirationService = require('./services/expirationService');
+const ReminderService = require('./services/reminderService');
 
 app.listen(PORT, () => {
   console.log(`Serveur backend démarré sur le port ${PORT}`);
   // Démarrer la surveillance des expirations de permis (Module 4.5)
   ExpirationService.startScheduler();
+  // Démarrer les rappels automatiques de trajets et relances d'avis (Module 8.5)
+  ReminderService.startScheduler();
 });

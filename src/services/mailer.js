@@ -40,4 +40,23 @@ async function sendMagicLinkEmail(toEmail, magicLink) {
   return transporter.sendMail(mailOptions);
 }
 
-module.exports = { sendMagicLinkEmail };
+/**
+ * Envoie un e-mail générique (notifications, rappels, alertes documents)
+ */
+async function sendEmail({ to, subject, text, html }) {
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS || !to) {
+    return null;
+  }
+
+  const mailOptions = {
+    from: '"MoveTogether" <no-reply@movetogether.bj>',
+    to,
+    subject,
+    text,
+    html: html || `<p>${text || ''}</p>`,
+  };
+
+  return transporter.sendMail(mailOptions);
+}
+
+module.exports = { sendMagicLinkEmail, sendEmail };

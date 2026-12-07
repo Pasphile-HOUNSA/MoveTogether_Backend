@@ -123,6 +123,19 @@ class SmsService {
       verifiedAt: new Date().toISOString(),
     };
   }
+
+  /**
+   * Envoie un SMS transactionnel de notification (Module 8.3)
+   */
+  static async sendNotificationSms({ phonenumber, message }) {
+    const cleanPhone = this.cleanPhoneNumber(phonenumber);
+    if (!cleanPhone || cleanPhone.length < 8) {
+      return { success: false, skipped: true };
+    }
+
+    console.log(`📱 [SMS NOTIF] -> ${cleanPhone} : ${message}`);
+    return { success: true, phonenumber: cleanPhone };
+  }
 }
 
 module.exports = SmsService;

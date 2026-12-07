@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const db = require('../config/database');
+const NotificationService = require('../services/notificationService');
 
 // Génère un code court et unique du type MT-8F3K2A
 function generateBoardingCode() {
@@ -131,6 +132,29 @@ async function createReservation(req, res) {
 
     await client.query('COMMIT');
 
+    // Module 8.2 : Notifier le conducteur (et le passager si confirmation automatique)
+    NotificationService.notifyUser({
+      iduser: trajet.driver_id,
+      type: 'reservation',
+      titre: isAuto ? 'Nouvelle réservation confirmée' : 'Nouvelle demande de réservation',
+      message: `Un passager a réservé ${placesres} place(s) pour ${trajet.lieu_depart} → ${trajet.lieu_arrivee} (${trajet.datedepart}).`,
+      lien: '/reservations',
+      idtrajet,
+      idres: insertRes.rows[0].idres,
+    });
+
+    if (isAuto) {
+      NotificationService.notifyUser({
+        iduser,
+        type: 'reservation',
+        titre: 'Réservation confirmée !',
+        message: `Votre place pour ${trajet.lieu_depart} → ${trajet.lieu_arrivee} (${trajet.datedepart}) est confirmée. Code d'embarquement : ${codeEmbarquement}.`,
+        lien: '/reservations',
+        idtrajet,
+        idres: insertRes.rows[0].idres,
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: isAuto
@@ -244,9 +268,11 @@ async function updateReservationPlaces(req, res) {
     await client.query('BEGIN');
 
     const currentRes = await client.query(
-      `SELECT r.*, t.placesdispo, t.price, t.datedepart, t.heuredepart
+      `SELECT r.*, t.placesdispo, t.price, t.datedepart, t.heuredepart,
+              t.lieu_depart, t.lieu_arrivee, c.iduser AS driver_id
        FROM reservation r
        JOIN trajet t ON r.idtrajet = t.idtrajet
+       JOIN car c ON t.idcar = c.idcar
        WHERE r.idres = $1 AND r.iduser = $2 AND r.deleted_at IS NULL
        FOR UPDATE OF r, t`,
       [idres, iduser]
@@ -286,6 +312,17 @@ async function updateReservationPlaces(req, res) {
     );
 
     await client.query('COMMIT');
+
+    NotificationService.notifyUser({
+      iduser: resData.driver_id,
+      type: 'reservation',
+      titre: 'Places modifiées',
+      message: `Un passager a ajusté sa réservation pour ${resData.lieu_depart} → ${resData.lieu_arrivee} (${newPlaces} place(s)).`,
+      lien: '/reservations',
+      idtrajet: resData.idtrajet,
+      idres,
+    });
+
     return res.json({ success: true, reservation: updated.rows[0] });
   } catch (err) {
     await client.query('ROLLBACK');
@@ -315,7 +352,7 @@ async function reviewReservation(req, res) {
     await client.query('BEGIN');
 
     const resQuery = await client.query(
-      `SELECT r.*, c.iduser AS driver_id
+      `SELECT r.*, t.lieu_depart, t.lieu_arrivee, t.datedepart, c.iduser AS driver_id
        FROM reservation r
        JOIN trajet t ON r.idtrajet = t.idtrajet
        JOIN car c ON t.idcar = c.idcar
@@ -351,6 +388,17 @@ async function reviewReservation(req, res) {
       );
 
       await client.query('COMMIT');
+
+      NotificationService.notifyUser({
+        iduser: resData.iduser,
+        type: 'reservation',
+        titre: 'Demande de réservation acceptée',
+        message: `Bonne nouvelle ! Votre trajet ${resData.lieu_depart} → ${resData.lieu_arrivee} (${resData.datedepart}) est confirmé. Code d'embarquement : ${code}.`,
+        lien: '/reservations',
+        idtrajet: resData.idtrajet,
+        idres,
+      });
+
       return res.json({
         success: true,
         message: 'Réservation acceptée et code d’embarquement généré.',
@@ -377,6 +425,17 @@ async function reviewReservation(req, res) {
     );
 
     await client.query('COMMIT');
+
+    NotificationService.notifyUser({
+      iduser: resData.iduser,
+      type: 'annulation',
+      titre: 'Demande de réservation refusée',
+      message: `Votre demande pour ${resData.lieu_depart} → ${resData.lieu_arrivee} a été refusée par le conducteur.`,
+      lien: '/reservations',
+      idtrajet: resData.idtrajet,
+      idres,
+    });
+
     return res.json({
       success: true,
       message: 'Demande refusée et places remises en disponibilité.',
@@ -406,7 +465,7 @@ async function cancelReservation(req, res) {
     await client.query('BEGIN');
 
     const resQuery = await client.query(
-      `SELECT r.*, t.datedepart, t.heuredepart, c.iduser AS driver_id
+      `SELECT r.*, t.datedepart, t.heuredepart, t.lieu_depart, t.lieu_arrivee, c.iduser AS driver_id
        FROM reservation r
        JOIN trajet t ON r.idtrajet = t.idtrajet
        JOIN car c ON t.idcar = c.idcar
@@ -459,6 +518,18 @@ async function cancelReservation(req, res) {
     );
 
     await client.query('COMMIT');
+
+    const notifiedUserId = isDriver ? resData.iduser : resData.driver_id;
+    NotificationService.notifyUser({
+      iduser: notifiedUserId,
+      type: 'annulation',
+      titre: 'Réservation annulée',
+      message: `La réservation (${resData.placesres} place(s)) pour ${resData.lieu_depart} → ${resData.lieu_arrivee} a été annulée par le ${auteur.toLowerCase()}.`,
+      lien: '/reservations',
+      idtrajet: resData.idtrajet,
+      idres,
+    });
+
     return res.json({
       success: true,
       message: 'Réservation annulée et places libérées.',
@@ -489,7 +560,7 @@ async function verifyBoardingCode(req, res) {
 
   try {
     const resQuery = await db.query(
-      `SELECT r.*, c.iduser AS driver_id
+      `SELECT r.*, t.lieu_depart, t.lieu_arrivee, c.iduser AS driver_id
        FROM reservation r
        JOIN trajet t ON r.idtrajet = t.idtrajet
        JOIN car c ON t.idcar = c.idcar
@@ -525,6 +596,16 @@ async function verifyBoardingCode(req, res) {
        RETURNING *`,
       [idres]
     );
+
+    NotificationService.notifyUser({
+      iduser: resData.iduser,
+      type: 'reservation',
+      titre: 'Embarquement validé',
+      message: `Bon voyage ! Votre embarquement pour ${resData.lieu_depart} → ${resData.lieu_arrivee} a été confirmé par le conducteur.`,
+      lien: '/reservations',
+      idtrajet: resData.idtrajet,
+      idres,
+    });
 
     return res.json({
       success: true,
