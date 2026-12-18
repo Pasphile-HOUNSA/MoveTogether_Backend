@@ -1,3 +1,4 @@
+const LoyaltyService = require('../services/loyaltyService');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const db = require('../config/database');
@@ -79,7 +80,7 @@ function formatUser(user, roleSlug) {
 // 1. Demande de lien magique (POST /api/auth/magic-link)
 // ===========================================================================
 async function requestMagicLink(req, res) {
-  const { email, firstname, lastname, sex, phonenumber } = req.body;
+  const { email, firstname, lastname, sex, phonenumber, referralCode } = req.body;
 
   if (!email || !email.includes('@')) {
     return res.status(400).json({ error: 'Adresse e-mail invalide' });
@@ -102,6 +103,11 @@ async function requestMagicLink(req, res) {
       );
       // Attribution automatique du rôle Passager à l'inscription
       await assignPassengerRole(newUser.rows[0].iduser);
+      
+      await LoyaltyService.ensureUserReferralCode(newUser.rows[0].iduser);
+      if (referralCode) {
+        await LoyaltyService.applyReferralCode(newUser.rows[0].iduser, referralCode);
+      }
     } else if (firstname || lastname || phonenumber) {
       // Utilisateur existant : mettre à jour les données fournies
       const sexValue = sex === 'Femme' ? 'F' : 'M';
@@ -218,11 +224,13 @@ async function verifyMagicLink(req, res) {
       user = newUser.rows[0];
       // Attribuer le rôle Passager au nouvel utilisateur
       await assignPassengerRole(user.iduser);
+      await LoyaltyService.ensureUserReferralCode(user.iduser);
     } else {
       user = userResult.rows[0];
       await db.query('UPDATE users SET lastlogin = now(), updated_at = now() WHERE iduser = $1', [user.iduser]);
       // S'assurer que le rôle Passager existe (migration des anciens comptes)
       await assignPassengerRole(user.iduser);
+      await LoyaltyService.ensureUserReferralCode(user.iduser);
     }
 
     // Récupérer le rôle actif

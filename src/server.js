@@ -47,6 +47,10 @@ const communicationRouter = require('./routes/communication');
 app.use('/communication', communicationRouter);
 app.use('/api/communication', communicationRouter);
 
+const loyaltyRouter = require('./routes/loyalty');
+app.use('/loyalty', loyaltyRouter);
+app.use('/api/loyalty', loyaltyRouter);
+
 const ExpirationService = require('./services/expirationService');
 const ReminderService = require('./services/reminderService');
 

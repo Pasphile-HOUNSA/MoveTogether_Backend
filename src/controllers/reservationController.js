@@ -1,3 +1,4 @@
+const LoyaltyService = require('../services/loyaltyService');
 const crypto = require('crypto');
 const db = require('../config/database');
 const NotificationService = require('../services/notificationService');
@@ -116,23 +117,59 @@ async function createReservation(req, res) {
       [placesres, idtrajet]
     );
 
-    // 6.5 : Validation automatique ou manuelle selon le trajet
+        // 6.5 : Validation automatique ou manuelle selon le trajet
     const isAuto = trajet.mode_validation !== 'manuel';
     const statut = isAuto ? 'confirmée' : 'en_attente';
     const codeEmbarquement = isAuto ? generateBoardingCode() : null;
-    const totalamount = Number(trajet.price) * placesres;
+    const originalAmount = Number(trajet.price) * placesres;
+
+    // 14.3 : Application optionnelle d'un code promo
+    let idpromo = null;
+    let discountAmount = 0;
+    let totalamount = originalAmount;
+
+    if (req.body.promoCode) {
+      const promoCheck = await LoyaltyService.validateAndComputePromo({
+        code: req.body.promoCode,
+        iduser,
+        amount: originalAmount,
+        dbClient: client,
+        lock: true,
+      });
+
+      if (!promoCheck.valid) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: promoCheck.error });
+      }
+
+      idpromo = promoCheck.promo.idpromo;
+      discountAmount = promoCheck.discountAmount;
+      totalamount = promoCheck.finalAmount;
+
+      await client.query(
+        'UPDATE promo_codes SET uses_count = uses_count + 1, updated_at = NOW() WHERE idpromo = $1',
+        [idpromo]
+      );
+    }
 
     const insertRes = await client.query(
       `INSERT INTO reservation
-        (idtrajet, iduser, dateres, placesres, totalamount, statut, code_embarquement)
-       VALUES ($1, $2, NOW(), $3, $4, $5, $6)
+        (idtrajet, iduser, dateres, placesres, totalamount, original_amount, discount_amount, idpromo, statut, code_embarquement)
+       VALUES ($1, $2, NOW(), $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
-      [idtrajet, iduser, placesres, totalamount, statut, codeEmbarquement]
+      [idtrajet, iduser, placesres, totalamount, originalAmount, discountAmount, idpromo, statut, codeEmbarquement]
     );
+
+    if (idpromo) {
+      await client.query(
+        'INSERT INTO promo_usages (idpromo, iduser, idres, discount_applied) VALUES ($1, $2, $3, $4)',
+        [idpromo, iduser, insertRes.rows[0].idres, discountAmount]
+      );
+    }
 
     await client.query('COMMIT');
 
-    // Module 8.2 : Notifier le conducteur (et le passager si confirmation automatique)
+    // Module 8.2 : Notifier le conducteur dès qu'une réservation ou demande est créée
     NotificationService.notifyUser({
       iduser: trajet.driver_id,
       type: 'reservation',
@@ -142,6 +179,18 @@ async function createReservation(req, res) {
       idtrajet,
       idres: insertRes.rows[0].idres,
     });
+
+    // 14.2 & 14.4 : Points + validation parrainage si confirmée automatiquement
+    if (isAuto) {
+      await LoyaltyService.awardPoints({
+        iduser,
+        points: 10,
+        actionType: 'reservation_confirmee',
+        description: `Réservation ${trajet.lieu_depart} → ${trajet.lieu_arrivee}`,
+        idres: insertRes.rows[0].idres,
+      });
+      await LoyaltyService.completeReferralIfEligible(iduser, insertRes.rows[0].idres);
+    }
 
     if (isAuto) {
       NotificationService.notifyUser({
@@ -192,7 +241,7 @@ async function getMyReservations(req, res) {
               t.datedepart, t.heuredepart, t.price AS unit_price,
               t.lieu_depart, t.lieu_arrivee, t.statut AS trajet_statut, t.mode_validation,
               c.mark AS car_mark, c.model AS car_model, c.color AS car_color, c.registrationnumber,
-              u.firstname AS driver_firstname, u.lastname AS driver_lastname,
+              u.iduser AS driver_id, u.firstname AS driver_firstname, u.lastname AS driver_lastname,
               u."photoIdentite" AS driver_photo,
               CASE WHEN r.statut = 'confirmée' THEN u.phonenumber ELSE NULL END AS driver_phone
        FROM reservation r
@@ -388,6 +437,15 @@ async function reviewReservation(req, res) {
       );
 
       await client.query('COMMIT');
+
+      await LoyaltyService.awardPoints({
+        iduser: resData.iduser,
+        points: 10,
+        actionType: 'reservation_confirmee',
+        description: `Réservation acceptée : ${resData.lieu_depart} → ${resData.lieu_arrivee}`,
+        idres,
+      });
+      await LoyaltyService.completeReferralIfEligible(resData.iduser, idres);
 
       NotificationService.notifyUser({
         iduser: resData.iduser,
@@ -596,6 +654,24 @@ async function verifyBoardingCode(req, res) {
        RETURNING *`,
       [idres]
     );
+    
+        await Promise.all([
+      LoyaltyService.awardPoints({
+        iduser: resData.iduser,
+        points: 25,
+        actionType: 'trajet_effectue',
+        description: `Trajet effectué : ${resData.lieu_depart} → ${resData.lieu_arrivee}`,
+        idres,
+      }),
+      LoyaltyService.awardPoints({
+        iduser: driverId,
+        points: 25,
+        actionType: 'conduite_effectuee',
+        description: `Passager transporté : ${resData.lieu_depart} → ${resData.lieu_arrivee}`,
+        idres,
+      }),
+      LoyaltyService.completeReferralIfEligible(resData.iduser, idres),
+    ]);
 
     NotificationService.notifyUser({
       iduser: resData.iduser,
